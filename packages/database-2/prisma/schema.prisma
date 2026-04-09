@@ -1,0 +1,1032 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "./../generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model AccessRefreshTokenModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  identityId   String @map("identity_id") @db.Uuid
+  accessToken  String @map("access_token") @db.Text
+  refreshToken String @map("refresh_token") @db.Text
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([identityId])
+  @@map("access_refresh_token")
+}
+
+model AuthSessionModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  appScope   String        @map("app_scope") @db.Text
+
+  sessionFamilyId  String  @map("session_family_id") @db.Uuid
+  refreshTokenHash String  @unique @map("refresh_token_hash") @db.Text
+  accessTokenHash  String? @map("access_token_hash") @db.Text
+
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  lastUsedAt DateTime  @default(now()) @map("last_used_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+
+  replacedById      String?           @map("replaced_by_id") @db.Uuid
+  replacedBySession AuthSessionModel? @relation("SessionReplacement", fields: [replacedById], references: [id], onDelete: SetNull)
+  replacedSessions  AuthSessionModel[] @relation("SessionReplacement")
+
+  invalidatedReason String? @map("invalidated_reason") @db.Text
+
+  @@index([consumerId, revokedAt])
+  @@index([consumerId, appScope, revokedAt])
+  @@index([sessionFamilyId, revokedAt])
+  @@index([expiresAt])
+  @@index([replacedById])
+  @@map("auth_sessions")
+}
+
+/// Fintech-safe: audit of login/logout and per-email lockout after N failed attempts.
+model AuthAuditLogModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  identityType String  @map("identity_type") @db.Text
+  identityId   String? @map("identity_id") @db.Uuid
+  email        String  @db.Text
+  event        String  @db.Text
+  ipAddress    String? @map("ip_address") @db.Text
+  userAgent    String? @map("user_agent") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([email, createdAt])
+  @@index([identityId, createdAt])
+  @@map("auth_audit_log")
+}
+
+/// Fintech-safe: append-only audit of sensitive admin actions (refund, chargeback, admin CRUD, verification, exchange, etc.).
+model AdminActionAuditLogModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  adminId    String     @map("admin_id") @db.Uuid
+  admin      AdminModel @relation(fields: [adminId], references: [id], onDelete: NoAction)
+  action     String     @db.Text
+  resource   String     @db.Text
+  resourceId String?    @map("resource_id") @db.Text
+  metadata   Json?      @db.JsonB
+  ipAddress  String?    @map("ip_address") @db.Text
+  userAgent  String?    @map("user_agent") @db.Text
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([adminId, createdAt])
+  @@index([action, createdAt])
+  @@index([resource, createdAt])
+  @@map("admin_action_audit_log")
+}
+
+/// Append-only consumer action log (first touch, auth, payments, exchange). Backend-managed deviceId; no PII/secrets in metadata.
+model ConsumerActionLogModel {
+  id String @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  deviceId     String         @map("device_id") @db.Text
+  consumerId   String?        @map("consumer_id") @db.Uuid
+  consumer     ConsumerModel? @relation(fields: [consumerId], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  action       String         @db.Text
+  resource     String?        @db.Text
+  resourceId   String?        @map("resource_id") @db.Text
+  metadata     Json?          @db.JsonB
+  ipAddress    String?        @map("ip_address") @db.Text
+  userAgent    String?        @map("user_agent") @db.Text
+  correlationId String?       @map("correlation_id") @db.Text
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime       @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@id([id, createdAt])
+  @@index([deviceId, createdAt])
+  @@index([consumerId, createdAt])
+  @@index([consumerId, deviceId])
+  @@index([action, createdAt])
+  @@map("consumer_action_log")
+}
+
+model AuthLoginLockoutModel {
+  identityType   String    @map("identity_type") @db.Text
+  email          String    @db.Text
+  attemptCount   Int       @default(0) @map("attempt_count")
+  firstAttemptAt DateTime? @map("first_attempt_at") @db.Timestamptz(6)
+  lockedUntil    DateTime? @map("locked_until") @db.Timestamptz(6)
+  updatedAt      DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@id([identityType, email])
+  @@map("auth_login_lockout")
+}
+
+model OauthStateModel {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  stateKey  String   @unique @map("state_key") @db.Text
+  payload   String   @db.Text
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([expiresAt])
+  @@map("oauth_state")
+}
+
+/// Fintech-safe: at-most-once Stripe webhook processing by event id.
+model StripeWebhookEventModel {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  eventId   String   @unique @map("event_id") @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("stripe_webhook_event")
+}
+
+model AddressDetailsModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  postalCode String  @map("postal_code") @db.Text
+  country    String  @db.Text
+  city       String? @db.Text
+  state      String? @db.Text
+  street     String? @db.Text
+
+  consumerId String        @unique @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, deletedAt])
+  @@map("address_details")
+}
+
+model AdminModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  type AdminType @default(ADMIN) @map("type")
+
+  email    String @db.Text
+  password String @db.Text
+  salt     String @db.Text
+
+  adminSettings        AdminSettingsModel?
+  adminActionAuditLogs AdminActionAuditLogModel[]
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([email, deletedAt])
+  @@map("admin")
+}
+
+model BillingDetailsModel {
+  id    String  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email String? @db.Text
+  name  String? @db.Text
+  phone String? @db.Text
+
+  paymentMethods PaymentMethodModel[]
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@map("billing_details")
+}
+
+model ConsumerModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  email          String          @db.Text
+  accountType    AccountType     @map("account_type")
+  contractorKind ContractorKind? @map("contractor_kind")
+
+  password      String?  @db.Text
+  salt          String?  @db.Text
+  verified      Boolean? @default(false)
+  legalVerified Boolean? @default(false) @map("legal_verified")
+
+  verificationStatus    VerificationStatus @default(PENDING) @map("verification_status")
+  verificationReason    String?            @map("verification_reason") @db.Text
+  verificationUpdatedAt DateTime?          @map("verification_updated_at") @db.Timestamptz(6)
+  verificationUpdatedBy String?            @map("verification_updated_by") @db.Uuid
+
+  howDidHearAboutUs      HowDidHearAboutUs? @map("how_did_hear_about_us")
+  howDidHearAboutUsOther String?            @map("how_did_hear_about_us_other") @db.Text
+  stripeCustomerId       String?            @map("stripe_customer_id") @db.Text
+  stripeIdentityStatus   String?            @map("stripe_identity_status") @db.Text
+  stripeIdentitySessionId String?           @map("stripe_identity_session_id") @db.Text
+  stripeIdentityLastErrorCode String?       @map("stripe_identity_last_error_code") @db.Text
+  stripeIdentityLastErrorReason String?     @map("stripe_identity_last_error_reason") @db.Text
+  stripeIdentityStartedAt DateTime?         @map("stripe_identity_started_at") @db.Timestamptz(6)
+  stripeIdentityUpdatedAt DateTime?         @map("stripe_identity_updated_at") @db.Timestamptz(6)
+  stripeIdentityVerifiedAt DateTime?        @map("stripe_identity_verified_at") @db.Timestamptz(6)
+
+  addressDetails       AddressDetailsModel?
+  personalDetails      PersonalDetailsModel?
+  organizationDetails  OrganizationDetailsModel?
+  googleProfileDetails GoogleProfileDetailsModel?
+  consumerSettings     ConsumerSettingsModel?
+
+  asPayerPaymentRequests     PaymentRequestModel[] @relation("PaymentRequestPayer")
+  asRequesterPaymentRequests PaymentRequestModel[] @relation("PaymentRequestRequester")
+
+  consumerResources      ConsumerResourceModel[]
+  contacts               ContactModel[]
+  paymentMethods         PaymentMethodModel[]
+  attachments            PaymentRequestAttachmentModel[]
+  passwordResets         ResetPasswordModel[]
+  authSessions           AuthSessionModel[]
+  ledgerEntries          LedgerEntryModel[]
+  autoConversionRules    WalletAutoConversionRuleModel[]
+  scheduledFxConversions ScheduledFxConversionModel[]
+  consumerActionLogs     ConsumerActionLogModel[]
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([email, deletedAt])
+  @@map("consumer")
+}
+
+model ConsumerResourceModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  resourceId String        @map("resource_id") @db.Uuid
+  resource   ResourceModel @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, resourceId, deletedAt])
+  @@index([consumerId, deletedAt])
+  @@index([resourceId, deletedAt])
+  @@map("consumer_resource")
+}
+
+model ContactModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  email   String  @db.Text
+  name    String? @db.Text
+  address Json
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, email, deletedAt])
+  @@index([consumerId])
+  @@map("contact")
+}
+
+model ExchangeRateModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  fromCurrency CurrencyCode @map("from_currency")
+  toCurrency   CurrencyCode @map("to_currency")
+
+  // Increased precision for FX (mid rate by default)
+  rate      Decimal  @db.Decimal(18, 8)
+  rateBid   Decimal? @map("rate_bid") @db.Decimal(18, 8)
+  rateAsk   Decimal? @map("rate_ask") @db.Decimal(18, 8)
+  spreadBps Int?     @map("spread_bps")
+
+  status      ExchangeRateStatus @default(APPROVED) @map("status")
+  effectiveAt DateTime           @default(now()) @map("effective_at") @db.Timestamptz(6)
+  expiresAt   DateTime?          @map("expires_at") @db.Timestamptz(6)
+  fetchedAt   DateTime?          @map("fetched_at") @db.Timestamptz(6)
+
+  provider       String? @map("provider") @db.Text
+  providerRateId String? @map("provider_rate_id") @db.Text
+  confidence     Int?    @map("confidence")
+
+  createdBy  String?   @map("created_by") @db.Uuid
+  updatedBy  String?   @map("updated_by") @db.Uuid
+  approvedBy String?   @map("approved_by") @db.Uuid
+  approvedAt DateTime? @map("approved_at") @db.Timestamptz(6)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([fromCurrency, toCurrency, effectiveAt, deletedAt])
+  @@index([fromCurrency, toCurrency, status, deletedAt])
+  @@index([effectiveAt, expiresAt])
+  @@map("exchange_rate")
+}
+
+model WalletAutoConversionRuleModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  fromCurrency CurrencyCode @map("from_currency")
+  toCurrency   CurrencyCode @map("to_currency")
+
+  // Keep at least this amount in source currency.
+  targetBalance Decimal @map("target_balance") @db.Decimal(9, 2)
+
+  // Optional cap for a single auto-conversion.
+  maxConvertAmount Decimal? @map("max_convert_amount") @db.Decimal(9, 2)
+
+  minIntervalMinutes Int       @default(60) @map("min_interval_minutes")
+  nextRunAt          DateTime? @map("next_run_at") @db.Timestamptz(6)
+  lastRunAt          DateTime? @map("last_run_at") @db.Timestamptz(6)
+
+  enabled  Boolean @default(true)
+  metadata Json?
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([consumerId, enabled, deletedAt])
+  @@index([nextRunAt])
+  @@map("wallet_auto_conversion_rule")
+}
+
+model ScheduledFxConversionModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  fromCurrency CurrencyCode @map("from_currency")
+  toCurrency   CurrencyCode @map("to_currency")
+  amount       Decimal      @db.Decimal(9, 2)
+
+  status       ScheduledFxConversionStatus @default(PENDING) @map("status")
+  executeAt    DateTime                    @map("execute_at") @db.Timestamptz(6)
+  processingAt DateTime?                   @map("processing_at") @db.Timestamptz(6)
+  executedAt   DateTime?                   @map("executed_at") @db.Timestamptz(6)
+  failedAt     DateTime?                   @map("failed_at") @db.Timestamptz(6)
+  attempts     Int                         @default(0)
+  lastError    String?                     @map("last_error") @db.Text
+  ledgerId     String?                     @map("ledger_id") @db.Uuid
+
+  metadata Json?
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([consumerId, status])
+  @@index([executeAt, status])
+  @@map("scheduled_fx_conversion")
+}
+
+model GoogleProfileDetailsModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  email         String  @db.Text
+  emailVerified Boolean @map("email_verified")
+  name          String? @db.Text
+  givenName     String? @map("given_name") @db.Text
+  familyName    String? @map("family_name") @db.Text
+  picture       String? @db.Text
+  organization  String? @db.Text
+  metadata      Json?
+
+  consumerId String        @unique @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, deletedAt])
+  @@map("google_profile_details")
+}
+
+model OrganizationDetailsModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  name              String           @db.Text
+  consumerRole      ConsumerRole?    @map("consumer_role")
+  consumerRoleOther String?          @map("consumer_role_other") @db.Text
+  size              OrganizationSize @default(SMALL)
+
+  consumerId String        @unique @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, deletedAt])
+  @@map("organization_details")
+}
+
+model PaymentMethodModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  type PaymentMethodType @map("type")
+
+  // Stripe identity
+  stripePaymentMethodId String? @map("stripe_payment_method_id") @db.Text
+
+  // Stable dedupe key from Stripe when possible (card fingerprint / bank fingerprint)
+  stripeFingerprint String? @map("stripe_fingerprint") @db.Text
+
+  defaultSelected Boolean @default(false) @map("default_selected")
+
+  // Card-ish (optional because BANK_ACCOUNT exists)
+  brand    String? @db.Text
+  last4    String? @db.Text
+  expMonth String? @map("exp_month") @db.Text
+  expYear  String? @map("exp_year") @db.Text
+
+  // Bank-ish (optional)
+  bankName     String?       @map("bank_name") @db.Text
+  bankLast4    String?       @map("bank_last4") @db.Text
+  bankCountry  String?       @map("bank_country") @db.Text
+  bankCurrency CurrencyCode? @map("bank_currency")
+
+  serviceFee Int @default(0) @map("service_fee")
+
+  billingDetailsId String?              @map("billing_details_id") @db.Uuid
+  billingDetails   BillingDetailsModel? @relation(fields: [billingDetailsId], references: [id], onDelete: Cascade)
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, stripePaymentMethodId, deletedAt])
+  @@unique([consumerId, stripeFingerprint, deletedAt])
+  @@index([billingDetailsId])
+  @@index([consumerId])
+  @@map("payment_method")
+}
+
+model PaymentRequestModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  currencyCode CurrencyCode      @default(USD) @map("currency_code")
+  status       TransactionStatus @default(DRAFT) @map("status")
+
+  // Deprecated — keep nullable to reduce misleading data
+  type        TransactionType? @map("type")
+  paymentRail PaymentRail?     @map("payment_rail")
+
+  amount      Decimal   @db.Decimal(9, 2)
+  description String?   @db.Text
+  dueDate     DateTime? @map("due_date") @db.Timestamptz(6)
+  sentDate    DateTime? @map("sent_date") @db.Timestamptz(6)
+
+  payerId    String?        @map("payer_id") @db.Uuid
+  payerEmail String?        @map("payer_email") @db.Text
+  payer      ConsumerModel? @relation("PaymentRequestPayer", fields: [payerId], references: [id], onDelete: SetNull)
+
+  requesterId    String?        @map("requester_id") @db.Uuid
+  requesterEmail String?        @map("requester_email") @db.Text
+  requester      ConsumerModel? @relation("PaymentRequestRequester", fields: [requesterId], references: [id], onDelete: SetNull)
+
+  attachments   PaymentRequestAttachmentModel[]
+  ledgerEntries LedgerEntryModel[]
+
+  createdBy String?   @map("created_by") @db.Text
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?   @map("updated_by") @db.Text
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedBy String?   @map("deleted_by") @db.Text
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([payerId])
+  @@index([requesterId])
+  @@index([status])
+  @@map("payment_request")
+}
+
+model LedgerEntryModel {
+  id       String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ledgerId String @map("ledger_id") @db.Uuid
+
+  type         LedgerEntryType   @map("type")
+  currencyCode CurrencyCode      @map("currency_code")
+  status       TransactionStatus @map("status")
+
+  /**
+   * SIGNED:
+   * + → money enters consumer
+   * - → money leaves consumer
+   */
+  amount Decimal @db.Decimal(9, 2)
+
+  feesType   TransactionFeesType? @default(NO_FEES_INCLUDED) @map("fees_type")
+  feesAmount Decimal?             @map("fees_amount") @db.Decimal(9, 2)
+
+  stripeId String? @map("stripe_id") @db.Text
+
+  // Ensures exactly-once ledger writes across retries/webhooks
+  idempotencyKey String? @map("idempotency_key") @db.Text
+
+  metadata Json?
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  paymentRequestId String?              @map("payment_request_id") @db.Uuid
+  paymentRequest   PaymentRequestModel? @relation(fields: [paymentRequestId], references: [id], onDelete: SetNull)
+
+  createdBy String?                   @map("created_by") @db.Text
+  createdAt DateTime                  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedBy String?                   @map("updated_by") @db.Text
+  updatedAt DateTime                  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedBy String?                   @map("deleted_by") @db.Text
+  deletedAt DateTime?                 @map("deleted_at") @db.Timestamptz(6)
+  outcomes  LedgerEntryOutcomeModel[]
+  disputes  LedgerEntryDisputeModel[]
+
+  @@unique([idempotencyKey])
+  @@index([paymentRequestId])
+  @@index([consumerId])
+  @@index([ledgerId])
+  @@map("ledger_entry")
+}
+
+/// Append-only status transitions (AGENTS 6.10). App only INSERTs; trigger syncs to ledger_entry.status.
+model LedgerEntryOutcomeModel {
+  id            String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ledgerEntryId String            @map("ledger_entry_id") @db.Uuid
+  status        TransactionStatus @map("status")
+  source        String?           @db.Text
+  externalId    String?           @map("external_id") @db.Text
+  createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  ledgerEntry LedgerEntryModel @relation(fields: [ledgerEntryId], references: [id], onDelete: Cascade)
+
+  @@index([ledgerEntryId, createdAt(sort: Desc)])
+  @@map("ledger_entry_outcome")
+}
+
+/// Append-only dispute log; no UPDATE to ledger_entry.metadata.
+model LedgerEntryDisputeModel {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ledgerEntryId   String   @map("ledger_entry_id") @db.Uuid
+  stripeDisputeId String   @map("stripe_dispute_id") @db.Text
+  metadata        Json     @default("{}")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  ledgerEntry LedgerEntryModel @relation(fields: [ledgerEntryId], references: [id], onDelete: Cascade)
+
+  @@unique([ledgerEntryId, stripeDisputeId])
+  @@index([ledgerEntryId])
+  @@map("ledger_entry_dispute")
+}
+
+model PaymentRequestAttachmentModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  paymentRequestId String              @map("payment_request_id") @db.Uuid
+  paymentRequest   PaymentRequestModel @relation(fields: [paymentRequestId], references: [id], onDelete: Cascade)
+
+  requesterId String        @map("requester_id") @db.Uuid
+  requester   ConsumerModel @relation(fields: [requesterId], references: [id], onDelete: Cascade)
+
+  resourceId String        @map("resource_id") @db.Uuid
+  resource   ResourceModel @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([paymentRequestId, requesterId, resourceId, deletedAt])
+  @@index([paymentRequestId])
+  @@index([requesterId])
+  @@index([resourceId])
+  @@map("payment_request_attachment")
+}
+
+/// Exactly-once invoice generation per idempotency key (retries / double-click).
+
+model PersonalDetailsModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  legalStatus LegalStatus? @map("legal_status")
+
+  citizenOf             String   @map("citizen_of") @db.Text
+  dateOfBirth           DateTime @map("date_of_birth") @db.Timestamptz(6)
+  passportOrIdNumber    String   @map("passport_or_id_number") @db.Text
+  countryOfTaxResidence String?  @map("country_of_tax_residence") @db.Text
+  taxId                 String?  @map("tax_id") @db.Text
+  phoneNumber           String?  @map("phone_number") @db.Text
+  firstName             String?  @map("first_name") @db.Text
+  lastName              String?  @map("last_name") @db.Text
+
+  consumerId String        @unique @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, deletedAt])
+  @@map("personal_details")
+}
+
+model ResetPasswordModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  tokenHash String   @map("token_hash") @db.Text
+  expiredAt DateTime @map("expired_at") @db.Timestamptz(6)
+
+  consumerId String        @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  appScope   String        @map("app_scope") @db.Text
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([consumerId])
+  @@index([tokenHash])
+  @@map("reset_password")
+}
+
+model ResourceModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  // Use enum (you already defined it)
+  access ResourceAccess @default(PUBLIC) @map("access")
+
+  originalName String @map("original_name") @db.Text
+  mimetype     String @db.Text
+  size         Int
+  bucket       String @db.Text
+  key          String @db.Text
+  downloadUrl  String @map("download_url") @db.Text
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  consumerResources ConsumerResourceModel[]
+  attachments       PaymentRequestAttachmentModel[]
+  resourceTags      ResourceTagModel[]
+
+  @@index([access])
+  @@map("resource")
+}
+
+model DocumentTagModel {
+  id   String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name String @unique @db.Text
+
+  resourceTags ResourceTagModel[]
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("document_tag")
+}
+
+model ResourceTagModel {
+  id         String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  resourceId String @map("resource_id") @db.Uuid
+  tagId      String @map("tag_id") @db.Uuid
+
+  resource ResourceModel    @relation(fields: [resourceId], references: [id], onDelete: Cascade)
+  tag      DocumentTagModel @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([resourceId, tagId])
+  @@index([resourceId])
+  @@index([tagId])
+  @@map("resource_tag")
+}
+
+enum LedgerEntryType {
+  USER_PAYMENT
+  // transfer of funds between two user balances (payer → receiver)
+
+  USER_PAYMENT_REVERSAL
+  // reversal of a previous USER_PAYMENT (refund, chargeback, cancel-before-settlement)
+
+  PLATFORM_FEE
+  // platform commission charged to user balance
+
+  PLATFORM_FEE_REVERSAL
+  // reversal of a previously charged platform fee
+
+  USER_DEPOSIT
+  // credit to user balance from an external funding source (card, bank)
+
+  USER_DEPOSIT_REVERSAL
+  // reversal of a deposit (failed, refunded, or chargeback)
+
+  USER_PAYOUT
+  // debit from user balance to an external destination (bank, card)
+
+  USER_PAYOUT_REVERSAL
+  // reversal of a payout (failed or returned)
+
+  INTERNAL_TRANSFER
+  // movement between internal wallets or balances (escrow, holds)
+
+  CURRENCY_EXCHANGE
+  // currency conversion involving multiple ledger entries
+
+  @@map("ledger_entry_type_enum")
+}
+
+enum AccountType {
+  BUSINESS
+  CONTRACTOR
+
+  @@map("account_type_enum")
+}
+
+enum AdminType {
+  SUPER
+  ADMIN
+
+  @@map("admin_type_enum")
+}
+
+enum ContractorKind {
+  ENTITY
+  INDIVIDUAL
+
+  @@map("contractor_kind_enum")
+}
+
+enum CurrencyCode {
+  USD
+  EUR
+  JPY
+  GBP
+  AUD
+  AZN
+  AMD
+  BYN
+  BGN
+  BRL
+  HUF
+  VND
+  HKD
+  GEL
+  DKK
+  AED
+  EGP
+  INR
+  IDR
+  KZT
+  CAD
+  QAR
+  KGS
+  CNY
+  MDL
+  NZD
+  NOK
+  PLN
+  RON
+  XDR
+  SGD
+  TJS
+  THB
+  TRY
+  TMT
+  UZS
+  UAH
+  CZK
+  SEK
+  CHF
+  RSD
+  ZAR
+  KRW
+  RUB
+
+  @@map("currency_code_enum")
+}
+
+enum ExchangeRateStatus {
+  DRAFT
+  APPROVED
+  DISABLED
+
+  @@map("exchange_rate_status_enum")
+}
+
+enum TransactionFeesType {
+  FEES_INCLUDED
+  NO_FEES_INCLUDED
+
+  @@map("transaction_fees_type_enum")
+}
+
+enum LegalStatus {
+  INDIVIDUAL
+  INDIVIDUAL_ENTREPRENEUR
+  SOLE_TRADER
+
+  @@map("legal_status_enum")
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  MORE_INFO
+  REJECTED
+  FLAGGED
+
+  @@map("verification_status_enum")
+}
+
+enum OrganizationSize {
+  SMALL
+  MEDIUM
+  LARGE
+
+  @@map("organization_size_enum")
+}
+
+enum PaymentMethodType {
+  BANK_ACCOUNT
+  CREDIT_CARD
+
+  @@map("payment_method_type_enum")
+}
+
+enum ResourceAccess {
+  PUBLIC
+  PRIVATE
+
+  @@map("resource_access_enum")
+}
+
+enum TransactionActionType {
+  INCOME
+  OUTCOME
+
+  @@map("transaction_action_type_enum")
+}
+
+enum TransactionStatus {
+  DRAFT
+  WAITING
+  WAITING_RECIPIENT_APPROVAL
+  PENDING
+  COMPLETED
+  DENIED
+  UNCOLLECTIBLE
+
+  @@map("transaction_status_enum")
+}
+
+enum TransactionType {
+  CREDIT_CARD
+  BANK_TRANSFER
+  CURRENCY_EXCHANGE
+  // INTERNAL_TRANSFER // NEW probably should be added later
+  // WITHDRAWAL // NEW probably should be added later
+  // PAYOUT // NEW probably should be added later
+
+  @@map("transaction_type_enum")
+}
+
+enum ConsumerRole {
+  FOUNDER
+  FINANCE
+  MARKETING
+  CUSTOMER_SUPPORT
+  SALES
+  LEGAL
+  HUMAN_RESOURCE
+  OPERATIONS
+  COMPLIANCE
+  PRODUCT
+  ENGINEERING
+  ANALYSIS_DATA
+  OTHER
+
+  @@map("consumer_role")
+}
+
+enum HowDidHearAboutUs {
+  EMPLOYER_COMPANY
+  EMPLOYEE_CONTRACTOR
+  REFERRED_RECOMMENDED
+  EMAIL_INVITE
+  GOOGLE
+  FACEBOOK
+  TWITTER
+  LINKED_IN
+  OTHER
+
+  @@map("how_did_hear_about_us")
+}
+
+enum PaymentRail {
+  // -------- INTERNAL --------
+  INTERNAL // platform-internal balance move (no external provider)
+
+  // -------- BANKING --------
+  BANK_TRANSFER // generic bank transfer (manual, local wire)
+  SEPA_TRANSFER // SEPA credit transfer
+  SEPA_INSTANT // SEPA Instant
+  SWIFT_TRANSFER // international wire (SWIFT)
+  ACH // US ACH
+  WIRE // domestic wire (non-SWIFT)
+
+  // -------- CARDS --------
+  CARD // generic card payment
+  CARD_3DS // card payment with 3DS
+  CARD_TOKENIZED // tokenized card (Apple Pay / Google Pay)
+
+  // -------- STRIPE (OPTIONAL BUT PRACTICAL) --------
+  STRIPE_BALANCE // Stripe-hosted balance movement
+  STRIPE_PAYOUT // Stripe payout to bank
+  STRIPE_REFUND // Stripe refund
+  STRIPE_CHARGEBACK // Stripe dispute/chargeback
+
+  // -------- WALLETS / ALT PAYMENTS --------
+  PAYPAL
+  APPLE_PAY
+  GOOGLE_PAY
+
+  // -------- CASH / MANUAL --------
+  CASH
+  MANUAL // admin/manual adjustment
+
+  @@map("payment_rail_enum")
+}
+
+enum Theme {
+  LIGHT
+  DARK
+  SYSTEM
+
+  @@map("theme_enum")
+}
+
+enum ScheduledFxConversionStatus {
+  PENDING
+  PROCESSING
+  EXECUTED
+  FAILED
+  CANCELLED
+
+  @@map("scheduled_fx_conversion_status_enum")
+}
+
+/// Consumer-only preferences (display/UX). Not used for pricing or compliance.
+model ConsumerSettingsModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  theme             Theme         @default(SYSTEM)
+  preferredCurrency CurrencyCode? @map("preferred_currency")
+
+  consumerId String        @unique @map("consumer_id") @db.Uuid
+  consumer   ConsumerModel @relation(fields: [consumerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([consumerId, deletedAt])
+  @@map("consumer_settings")
+}
+
+/// Admin-only preferences (display/UX).
+model AdminSettingsModel {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+
+  theme Theme @default(SYSTEM)
+
+  adminId String     @unique @map("admin_id") @db.Uuid
+  admin   AdminModel @relation(fields: [adminId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@unique([adminId, deletedAt])
+  @@map("admin_settings")
+}

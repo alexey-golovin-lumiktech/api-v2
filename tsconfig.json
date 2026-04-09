@@ -1,0 +1,3 @@
+{
+  "extends": "@remoola/typescript-config/base.json"
+}

@@ -1,0 +1,9 @@
+node_modules
+# Keep environment variables out of version control
+# Local env files
+.env*
+!.env.example
+
+/generated/client
+/dist
+
